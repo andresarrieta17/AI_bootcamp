@@ -1,0 +1,11 @@
+1. Gradient boosting: reversed sign (mean of 5 folds)
+   as written 0.2524, sign corrected 0.7476
+2. XGBoost: censored patients coded as events, early stopping on the test fold (mean of 5 folds)
+   as written 0.685, labels corrected 0.724, early stopping also moved off the test fold 0.720
+3. Discrete-time logistic regression: person-period rows split at random
+   1,763 of 1,767 test patients (99.8%) are also in the training data
+   events predicted 0 of 109, accuracy 97.3%, person-period ROC AUC 0.7061
+4. Kernel SVM: unscaled predictors
+   99.998% of patient pairs have a similarity below 0.000001 (1 means identical)
+5. Nearest neighbors (k = 5): median event-free time as the risk score
+   median never reached for 81% of test patients, who all get the same score; C-index 0.5949
