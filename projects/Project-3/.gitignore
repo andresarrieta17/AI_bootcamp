@@ -1,0 +1,11 @@
+# Patient-level data: never commit.
+beta_values_filtered.csv
+beta_metadata_filtered.csv
+*.idat
+*.idat.gz
+mergedData.csv
+inputSheet*.csv
+qc_sample_level.csv
+beta_values_*.csv*
+beta_metadata_*.csv*
+oof_predictions*.csv
