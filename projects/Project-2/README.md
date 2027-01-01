@@ -61,7 +61,7 @@ An event is the first of a CD4 decline of at least 50%, progression to AIDS, or 
 
 - **Predictors:** baseline CD4 and CD8 counts, treatment group (zidovudine only or other), age, days of prior antiretroviral therapy, symptoms, history of injection drug use, and Karnofsky score.
 - **Validation:** every model uses the same 25 folds, split by patient and stratified on the event. Scaling is fitted on the training fold only.
-- **Settings:** those of the first version, with no tuning. XGBoost uses the gradient boosting settings instead, because its original settings overfit: they give 0.644 in the primary analysis and 0.704 in the secondary one. Both versions had been seen in a single five-fold run before this choice was made.
+- **Settings:** nothing was tuned. Both forests and gradient boosting keep the first version's settings. The SVM is now linear, nearest neighbors uses 41 neighbors and a cumulative-hazard score, and the discrete-time model has a term for each 100-day interval. XGBoost uses the gradient boosting settings, because its original settings overfit: they give 0.644 in the primary analysis and 0.704 in the secondary one. Both versions had been seen in a single five-fold run before this choice was made.
 - **Intervals:** Nadeau-Bengio corrected, as in [Project-3](../Project-3/). They are not adjusted for comparing seven models.
 
 ## Limitations
