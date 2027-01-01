@@ -1,195 +1,260 @@
 ---
-title: "DNA_methylation_analysis_for_Bvalues_extraction"
+title: "DNA methylation preprocessing: IDAT files to filtered beta values"
 author: "Victor A. Arrieta"
-date: "2025-05-12"
 output: html_document
-editor_options: 
+editor_options:
   chunk_output_type: console
+params:
+  # Inputs
+  idat_dir: "IDHwtGBM_methylation_files_Columbia_New"
+  clinical_csv: "inputSheet_new_dx_GBM.csv"
+  # First column: probe ID. Pidsley et al. 2016 (Genome Biology 17:208), Additional file 1,
+  # the cross-reactive probe list for the EPIC v1 array.
+  cross_reactive_csv: "pidsley2016_epic_cross_reactive_MOESM1.csv"
+  # Everything this file writes goes here. It contains patient-level data: keep it out of git.
+  output_dir: "output"
+  # Samples removed by name, and the reason recorded in the QC summary
+  exclude_samples: ["PJ030 D1", "PJ048"]
+  exclude_reason: "No survival or clinical data in the clinical sheet"
+  # Quality thresholds
+  array_max_mean_detp: 0.05      # drop an array whose mean detection p-value is at or above this
+  probe_detp: 0.01               # a probe fails in a sample at or above this detection p-value
+  probe_max_failed_fraction: 0.05 # drop a probe that fails in more than this fraction of samples
+  duplicate_genotype_r: 0.9      # flag sample pairs whose SNP-probe profiles correlate above this
 ---
 
-```{r}
-# ─────────── 0. Setup ───────────
-library(minfi)           # for methylation preprocessing
-library(tidyverse)       # for data wrangling
-library(preprocessCore)  # for any post-hoc quantile work, if needed
+This file turns raw Illumina EPIC v1 IDAT files into the two tables used by
+`Neural_networks_DeepSurv.ipynb`:
 
-```
+- `beta_values_filtered.csv`: probes in rows, samples in columns
+- `beta_metadata_filtered.csv`: survival and clinical covariates, in the same sample order
 
-```{r}
-idat_dir  <- file.path(pkgPath, "IDHwtGBM_methylation_files_Columbia_New")
-meta_csv  <- file.path(pkgPath, "inputSheet_new_dx_GBM.csv")
+It also writes `qc_summary.csv` (counts and reasons only) and `qc_sample_level.csv` (one row per
+sample, with identifiers). Every output except `qc_summary.csv` is patient-level data.
 
-set.seed(33)
-```
+Run it from R with your own paths:
 
-```{r}
-# ─────────── 1. Build sampleSheet & merge clinical metadata ───────────
-idat_files <- list.files(idat_dir, pattern="\\.idat$", full.names=TRUE)
-red_files  <- grep("_Red\\.idat$", idat_files, value=TRUE)
-grn_files  <- sub("_Red\\.idat$", "_Grn.idat", red_files)
-sample_names <- basename(red_files) %>% str_remove("_Red\\.idat$")
-
-sampleSheet <- tibble(
-  Sample_Name = sample_names,
-  Red_File    = red_files,
-  Grn_File    = grn_files
+```r
+rmarkdown::render(
+  "DNA_methylation_analysis_for_Bvalues_extraction.Rmd",
+  params = list(
+    idat_dir           = "/path/to/idats",
+    clinical_csv       = "/path/to/inputSheet_new_dx_GBM.csv",
+    cross_reactive_csv = "/path/to/pidsley2016_epic_cross_reactive_MOESM1.csv",
+    output_dir         = "/path/to/output"
+  ),
+  output_dir = "/path/to/output"
 )
 ```
 
-```{r}
-# load your clinical sheet and build matching Sample_Name
-clin        <- read_csv(meta_csv, col_types=cols())
-clin <- clin %>%
-  mutate(Sample_Name = paste(chip_id, index, sep="_"))
+```{r setup, message=FALSE, warning=FALSE}
+library(minfi)
+library(tidyverse)
 
-# merge, keeping only those IDAT’d
-mergedData <- sampleSheet %>%
-  left_join(clin, by="Sample_Name") %>%
-  select(Sample_Name, everything())
-
-# write mergedData for record
-write_csv(mergedData, file.path(pkgPath, "mergedData.csv"))
-
-```
-
-```{r}
-# 1) Add the Basename column (path + sample name prefix)
-mergedData$Basename <- file.path(idat_dir, mergedData$Sample_Name)
-
-# 2) Now read the IDATs—read.metharray.exp will append “_Grn.idat” and “_Red.idat”
-rgSet <- read.metharray.exp(
-  base     = idat_dir,
-  targets  = mergedData,
-  extended = TRUE
+stopifnot(
+  "idat_dir not found"           = dir.exists(params$idat_dir),
+  "clinical_csv not found"       = file.exists(params$clinical_csv),
+  "cross_reactive_csv not found" = file.exists(params$cross_reactive_csv)
 )
+idat_dir <- normalizePath(params$idat_dir)
+dir.create(params$output_dir, showWarnings = FALSE, recursive = TRUE)
+out <- function(name) file.path(params$output_dir, name)
 
-# Quick check:
-rgSet
-pData(rgSet)
-
+# Running record of what was removed and why. Counts only, no identifiers.
+qc <- tibble(level = character(), step = character(), removed = integer(),
+             remaining = integer(), reason = character())
+log_qc <- function(level, step, removed, remaining, reason) {
+  qc <<- add_row(qc, level = level, step = step, removed = as.integer(removed),
+                 remaining = as.integer(remaining), reason = reason)
+}
 ```
 
-```{r}
-# give each column the descriptive sample_id from your mergedData
-sampleNames(rgSet) <- mergedData$sample_id
+## 1. Match IDAT files to the clinical sheet
 
-# compute detection p-values and drop arrays with mean ≥ 0.05
-detP       <- detectionP(rgSet)
-mean_detP  <- colMeans(detP)
-keep       <- mean_detP < 0.05
-rgSet_clean <- rgSet[, keep]
+```{r sample-sheet, message=FALSE}
+red_files <- list.files(idat_dir, pattern = "_Red\\.idat$", full.names = TRUE)
+grn_files <- sub("_Red\\.idat$", "_Grn.idat", red_files)
+stopifnot("no IDAT files found" = length(red_files) > 0,
+          "a Red file has no matching Grn file" = all(file.exists(grn_files)))
 
+clin <- read_csv(params$clinical_csv, show_col_types = FALSE) %>%
+  mutate(Sample_Name = paste(chip_id, index, sep = "_"))
+
+samples <- tibble(Sample_Name = sub("_Red\\.idat$", "", basename(red_files)),
+                  Basename    = sub("_Red\\.idat$", "", red_files)) %>%
+  left_join(clin, by = "Sample_Name", relationship = "one-to-one")
+
+stopifnot("an IDAT file has no row in the clinical sheet" = !anyNA(samples$sample_id),
+          "sample_id is not unique" = !anyDuplicated(samples$sample_id))
+log_qc("sample", "IDAT pairs matched to the clinical sheet", 0, nrow(samples), "")
 ```
 
-```{r}
-# ─────────── 3. Per‐array background & dye‐bias correction (NOOB) ───────────
-mSet_noob <- preprocessNoob(rgSet_clean)
+## 2. Read arrays and compute detection p-values
 
+```{r read}
+rgSet <- read.metharray.exp(targets = as.data.frame(samples))
+sampleNames(rgSet) <- samples$sample_id
+
+array_type <- annotation(rgSet)[["array"]]
+# The cross-reactive probe list and the annotation below are specific to this array.
+stopifnot("this pipeline expects EPIC v1 arrays" =
+            array_type == "IlluminaHumanMethylationEPIC")
+
+detP      <- detectionP(rgSet)
+mean_detP <- colMeans(detP)
 ```
 
-```{r}
-# ─────────── 4. (Optional) QC plot of β densities ───────────
-pdf("beta_density_post_NOOB.pdf", width=7, height=5)
-densityPlot(
-  mSet_noob,
-  sampGroups = pData(mSet_noob)$Sample_Group,
-  main       = "β‐value density after NOOB",
-  legend     = TRUE
-)
-dev.off()
+## 3. Sample filters
 
-```
+Named exclusions come from the `exclude_samples` parameter and their reason from `exclude_reason`.
+Samples without usable survival data and arrays with poor detection are then removed by rule.
 
-```{r}
-# (Re-)create the raw MethylSet from your cleaned RGSet
-mSet_raw  <- preprocessRaw(rgSet_clean)
-mSet_noob <- preprocessNoob(rgSet_clean)
-beta_raw  <- getBeta(mSet_raw)
-beta_noob <- getBeta(mSet_noob)
+```{r sample-filters}
+sample_qc <- samples %>%
+  transmute(
+    Sample_Name, sample_id,
+    mean_detection_p = mean_detP[sample_id],
+    reason = case_when(
+      sample_id %in% params$exclude_samples ~ params$exclude_reason,
+      is.na(Days) | is.na(Status) | Days <= 0 ~ "Missing or non-positive survival time",
+      mean_detection_p >= params$array_max_mean_detp ~
+        sprintf("Mean detection p-value >= %s", params$array_max_mean_detp),
+      TRUE ~ NA_character_),
+    kept = is.na(reason))
 
-# 2) Pick e.g. 20 random samples to avoid over-plotting
-set.seed(42)
-samps <- sample(ncol(beta_raw), 20)
+not_found <- setdiff(params$exclude_samples, samples$sample_id)
+if (length(not_found) > 0)
+  warning(length(not_found), " sample(s) in exclude_samples were not found in the data")
 
-```
-
-
-```{r}
-# 3) Compute mean densities on a common grid
-grid_pts <- seq(0, 1, length.out = 512)
-
-# helper to get a clean density vector
-get_density_y <- function(vec) {
-  vec2 <- vec[!is.na(vec)]
-  density(vec2, from = 0, to = 1, n = length(grid_pts))$y
+remaining <- nrow(samples)
+for (r in unique(na.omit(c(params$exclude_reason, sample_qc$reason)))) {
+  n <- sum(sample_qc$reason == r, na.rm = TRUE)
+  remaining <- remaining - n
+  log_qc("sample",
+         if (r == params$exclude_reason) "Named exclusions" else "Rule-based exclusion",
+         n, remaining, r)
 }
 
-dens_raw_mat <- sapply(samps, function(i) get_density_y(beta_raw[, i]))
-dens_noob_mat<- sapply(samps, function(i) get_density_y(beta_noob[, i]))
+keep    <- sample_qc$kept
+rgSet   <- rgSet[, keep]
+detP    <- detP[, keep]
+samples <- samples[keep, ]
+stopifnot(identical(colnames(rgSet), samples$sample_id))
+```
 
-mean_raw  <- rowMeans(dens_raw_mat)
-mean_noob <- rowMeans(dens_noob_mat)
+Two arrays from one patient would leak information between cross-validation folds. The EPIC array
+carries SNP probes, so this checks for pairs of samples with the same genotype profile.
 
-# 4) Determine y-axis limit
-ylim_max <- max(mean_raw, mean_noob) * 1.1
+```{r duplicates}
+snp_r <- cor(getSnpBeta(rgSet), use = "pairwise.complete.obs")
+n_duplicate_pairs <- sum(snp_r[upper.tri(snp_r)] > params$duplicate_genotype_r)
+log_qc("sample", "Genotype check: pairs that look like one patient (flagged, not removed)",
+       0, ncol(rgSet), sprintf("%d pair(s) with SNP-probe r > %s",
+                               n_duplicate_pairs, params$duplicate_genotype_r))
+if (n_duplicate_pairs > 0)
+  warning(n_duplicate_pairs, " pair(s) of samples share a genotype: group them in cross-validation")
+n_duplicate_pairs
+```
 
-# 5) Plot with expanded ylim
-pdf(file.path(pkgPath, "mean_raw_vs_noob_density_expanded_ylim.pdf"), width = 7, height = 5)
-plot(grid_pts, mean_raw,
-     type  = "l", lwd = 2, col = "gray60",
-     xlab  = "Beta value", ylab = "Density",
-     main  = "Average Raw vs NOOB β-density",
-     xlim  = c(0, 1), ylim = c(0, ylim_max)
-)
+## 4. Background and dye-bias correction (NOOB)
+
+NOOB corrects each array on its own, so no information passes between patients at this step.
+
+```{r noob}
+mSet <- preprocessNoob(rgSet)
+```
+
+```{r density, results="hide"}
+# Mean beta density of 20 random arrays, before and after NOOB
+set.seed(42)
+samps <- sample(ncol(rgSet), min(20, ncol(rgSet)))
+mean_density <- function(beta) {
+  rowMeans(apply(beta, 2, function(v) density(v[!is.na(v)], from = 0, to = 1, n = 512)$y))
+}
+grid_pts  <- seq(0, 1, length.out = 512)
+mean_raw  <- mean_density(getBeta(preprocessRaw(rgSet[, samps])))
+mean_noob <- mean_density(getBeta(mSet[, samps]))
+
+pdf(out("mean_raw_vs_noob_density.pdf"), width = 7, height = 5)
+plot(grid_pts, mean_raw, type = "l", lwd = 2, col = "gray60",
+     xlab = "Beta value", ylab = "Density", main = "Average raw vs NOOB beta density",
+     ylim = c(0, max(mean_raw, mean_noob) * 1.1))
 lines(grid_pts, mean_noob, lwd = 2, col = "forestgreen")
-legend("topright",
-       legend = c("Mean Raw", "Mean NOOB"),
-       col    = c("gray60", "forestgreen"),
-       lty    = 1, lwd = 2, bty = "n"
-)
+legend("topright", legend = c("Mean raw", "Mean NOOB"),
+       col = c("gray60", "forestgreen"), lty = 1, lwd = 2, bty = "n")
 dev.off()
-
+rm(rgSet); invisible(gc())
 ```
 
+## 5. Probe filters
 
-```{r}
-# 1) Define the samples to exclude
-exclude_samples <- c("PJ030 D1", "PJ048")
+```{r probe-filters, message=FALSE}
+n_probes <- nrow(mSet)
+log_qc("probe", "Probes after NOOB", 0, n_probes, "")
+log_probe <- function(step, now, reason) {
+  log_qc("probe", step, n_probes - now, now, reason)
+  n_probes <<- now
+}
 
-# 2) Verify they’re present
-colnames(mSet_noob)[ colnames(mSet_noob) %in% exclude_samples ]
+# a. Probes that failed detection in too many samples
+failed_fraction <- rowMeans(detP[rownames(mSet), ] >= params$probe_detp)
+mSet <- mSet[failed_fraction <= params$probe_max_failed_fraction, ]
+log_probe("Failed detection", nrow(mSet),
+          sprintf("Detection p-value >= %s in more than %s%% of samples",
+                  params$probe_detp, 100 * params$probe_max_failed_fraction))
 
-# 3) Subset your MethylSet to drop them
-keep_idx      <- !(colnames(mSet_noob) %in% exclude_samples)
-mSet_filtered <- mSet_noob[, keep_idx]
+# b. Probes without a genomic position
+gSet <- mapToGenome(mSet)
+log_probe("Not mapped to the genome", nrow(gSet), "No position in the array annotation")
 
-# 4) Extract β-values and metadata from the filtered object
-beta_mat_filt <- getBeta(mSet_filtered)
-meta <- as.data.frame(colData(mSet_filtered))
+# c. Common SNPs at the CpG or the single-base extension site
+gSet <- dropLociWithSnps(gSet, snps = c("CpG", "SBE"), maf = 0)
+log_probe("Common SNP", nrow(gSet),
+          "Overlaps a common dbSNP variant at the CpG or single-base extension site")
 
-# Columns you want to keep
-wanted <- c(
-  "Sample_Name",
-  "sample_id",
-  "Sample_Group",
-  "class",
-  "Status",
-  "Days",
-  "pERK"
-)
+# d. Sex chromosomes
+gSet <- gSet[!as.character(seqnames(gSet)) %in% c("chrX", "chrY"), ]
+log_probe("Sex chromosome", nrow(gSet), "Located on chrX or chrY")
 
-# Select only those that exist
-meta_sub <- meta %>%
-  select(any_of(wanted))
-
-# 5) Export filtered data
-write.csv(beta_mat_filt,
-          file = file.path(pkgPath, "beta_values_filtered.csv"),
-          row.names = TRUE)
-write.csv(meta_sub,
-          file = file.path(pkgPath, "beta_metadata_filtered.csv"),
-          row.names = FALSE)
-
-
+# e. Published cross-reactive probes for EPIC v1
+cross_reactive <- read.csv(params$cross_reactive_csv, stringsAsFactors = FALSE)[[1]]
+stopifnot("cross_reactive_csv has no probe IDs in its first column" =
+            mean(grepl("^c[gh]", cross_reactive)) > 0.9)
+gSet <- gSet[!rownames(gSet) %in% cross_reactive, ]
+log_probe("Cross-reactive", nrow(gSet), "Listed by Pidsley et al. 2016, Additional file 1")
 ```
 
+## 6. Export
+
+`pERK` is deliberately not exported: no model in the notebook uses it. `PD1_blockade` is exported
+only to describe the cohort. It is not a baseline variable, so it must not be used as a predictor.
+
+```{r export}
+beta <- getBeta(gSet)
+stopifnot("sample order differs between tables" = identical(colnames(beta), samples$sample_id))
+
+# An undefined beta value (zero total signal) would break the models downstream
+complete <- rowSums(is.na(beta)) == 0
+beta <- beta[complete, ]
+log_probe("Undefined beta value", nrow(beta), "Zero total signal in at least one sample")
+
+meta <- samples %>%
+  select(Sample_Name, sample_id, class, Status, Days, Age, KPSInitial, MGMTm, PD1_blockade)
+
+data.table::fwrite(
+  data.table::data.table(probe_id = rownames(beta), round(beta, 6)),
+  out("beta_values_filtered.csv"))
+write_csv(meta, out("beta_metadata_filtered.csv"))
+write_csv(sample_qc, out("qc_sample_level.csv"))
+write_csv(qc, out("qc_summary.csv"))
+```
+
+## 7. QC summary
+
+```{r qc-table}
+knitr::kable(qc)
+```
+
+```{r session}
+sessionInfo()
+```
