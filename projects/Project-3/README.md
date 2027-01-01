@@ -38,7 +38,7 @@ A C-index or AUC of 0.5 is a coin flip. Lower Brier scores are better.
 | Median age (interquartile range) | 64 years (55 to 70) |
 | Median Karnofsky performance status (range) | 90 (40 to 100) |
 | MGMT methylated / partial / unmethylated / unknown | 31 / 8 / 65 / 2 |
-| PD-1 blockade recorded, yes / no | 24 / 82 |
+| Treated with PD-1 blockade, yes / no | 24 / 82 |
 
 Of 109 arrays (Illumina EPIC v1), two were dropped because the clinical sheet holds no survival or clinical data for them, and one for poor detection. No two arrays shared a genotype. Filtering reduced 866,238 probes to 665,532; `qc_summary.csv` lists every step.
 
@@ -92,7 +92,7 @@ PROJECT3_DATA=/path/to/output python -m nbconvert --to notebook --execute --inpl
 ## Limitations
 
 - **Prognostic only.** These models ask who lives longer, not who benefits from a treatment. Showing that a methylation score predicts benefit from treatment would require treated and untreated groups, ideally randomized, and a test of the treatment-by-score interaction.
-- **Single arm.** The cohort was analyzed as one arm, with no randomized control group. The clinical sheet records PD-1 blockade for 24 of 106 patients, but that field was not used in any model, and no treatment effect or interaction was tested.
+- **Not a treatment comparison.** The cohort has no randomized control group. It includes 24 patients treated with PD-1 blockade and 82 who were not, and all 106 were analyzed together. Treatment was not used in any model, and no treatment effect or treatment-by-score interaction was tested.
 - **Small sample.** With 70 deaths, the intervals are wide. The result does not show that methylation carries no prognostic information.
 - **No external validation.** All estimates come from internal cross-validation.
 - **Sample quality.** 124,016 probes (14%) failed detection in more than 5% of samples.
