@@ -1,0 +1,12 @@
+level,step,removed,remaining,reason
+sample,IDAT pairs matched to the clinical sheet,0,109,
+sample,Named exclusions,2,107,No survival or clinical data in the clinical sheet
+sample,Rule-based exclusion,1,106,Mean detection p-value >= 0.05
+sample,"Genotype check: pairs that look like one patient (flagged, not removed)",0,106,0 pair(s) with SNP-probe r > 0.9
+probe,Probes after NOOB,0,866238,
+probe,Failed detection,124016,742222,Detection p-value >= 0.01 in more than 5% of samples
+probe,Not mapped to the genome,284,741938,No position in the array annotation
+probe,Common SNP,24865,717073,Overlaps a common dbSNP variant at the CpG or single-base extension site
+probe,Sex chromosome,14128,702945,Located on chrX or chrY
+probe,Cross-reactive,37413,665532,"Listed by Pidsley et al. 2016, Additional file 1"
+probe,Undefined beta value,0,665532,Zero total signal in at least one sample

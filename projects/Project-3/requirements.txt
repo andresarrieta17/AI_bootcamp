@@ -1,0 +1,11 @@
+numpy==2.0.2
+pandas==2.3.3
+scikit-learn==1.6.1
+scikit-survival==0.26.0
+lifelines==0.30.3
+torch==2.16.0
+torchtuples==0.2.2
+pycox==0.3.0
+matplotlib==3.11.2
+ipykernel==7.4.0
+nbconvert==7.18.0
